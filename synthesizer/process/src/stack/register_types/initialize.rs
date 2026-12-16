@@ -605,7 +605,17 @@ impl<N: Network> RegisterTypes<N> {
                 bail!("Forbidden operation: Instruction '{instruction}' cannot invoke command '{opcode}'.")
             }
             Opcode::Falcon(opcode) => {
-                bail!("Forbidden operation: Instruction '{instruction}' cannot invoke command '{opcode}'.")
+                ensure!(
+                    instruction.destinations().len() == 1,
+                    "Instruction '{instruction}' has multiple destinations."
+                );
+                match opcode {
+                    "falcon512.verify" => ensure!(
+                        matches!(instruction, Instruction::Falcon512Verify(..)),
+                        "Instruction '{instruction}' is not for opcode '{opcode}'."
+                    ),
+                    _ => bail!("Instruction '{instruction}' is not for opcode '{opcode}'."),
+                }
             }
             Opcode::GetRecordDynamic(_) => {
                 ensure!(instruction.operands().len() == 1, "Expected 1 operand.");
@@ -1276,7 +1286,7 @@ constructor:
         Ok(())
     }
 
-    /// `falcon512.verify` type-checks only outside of functions, and only on byte arrays of the exact lengths.
+    /// `falcon512.verify` type-checks in every scope, and only on byte arrays of the exact lengths.
     #[test]
     fn test_falcon512_verify_operand_types() -> Result<()> {
         use snarkvm_synthesizer_program::{
@@ -1294,11 +1304,30 @@ constructor:
         ];
         let valid_types = operand_shapes.map(|(_, length)| format!("[u8; {length}u32]"));
 
-        // Returns a program that verifies operands of the given types in a finalize scope and in a view.
+        // Returns a program that verifies operands of the given types in a closure, a function, a finalize scope,
+        // and a view.
         let program = |[t0, t1, t2, t3]: &[String; 4]| {
             Program::<CurrentNetwork>::from_str(&format!(
                 r"
 program falcon_types.aleo;
+
+closure verify_in_closure:
+    input r0 as {t0};
+    input r1 as {t1};
+    input r2 as {t2};
+    input r3 as {t3};
+    falcon512.verify r0 r1 r2 r3 into r4;
+    output r4 as boolean;
+
+function verify_in_function:
+    input r0 as {t0}.private;
+    input r1 as {t1}.public;
+    input r2 as {t2}.public;
+    input r3 as {t3}.public;
+    falcon512.verify r0 r1 r2 r3 into r4;
+    call verify_in_closure r0 r1 r2 r3 into r5;
+    assert.eq r4 r5;
+    output r4 as boolean.public;
 
 function verify:
     input r0 as {t0}.public;
@@ -1348,28 +1377,6 @@ constructor:
                 );
             }
         }
-
-        // The opcode is forbidden in a function body.
-        let [t0, t1, t2, t3] = &valid_types;
-        let function = Program::<CurrentNetwork>::from_str(&format!(
-            r"
-program falcon_function.aleo;
-
-function verify:
-    input r0 as {t0}.public;
-    input r1 as {t1}.public;
-    input r2 as {t2}.public;
-    input r3 as {t3}.public;
-    falcon512.verify r0 r1 r2 r3 into r4;
-    output r4 as boolean.public;
-
-constructor:
-    assert.eq true true;"
-        ))?;
-        let Err(error) = Stack::new(&process, &function) else {
-            bail!("Expected `Stack::new` to reject `falcon512.verify` in a function")
-        };
-        assert!(format!("{error:#}").contains("Forbidden operation"), "{error:#}");
         Ok(())
     }
 }

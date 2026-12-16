@@ -123,6 +123,73 @@ constructor:
     .unwrap()
 }
 
+/// Returns a minimal program that uses `falcon512.verify` in a function, on a private signature.
+fn falcon512_verify_function_program() -> Program<CurrentNetwork> {
+    Program::from_str(&format!(
+        r"
+program falcon512_verify_function.aleo;
+
+function verify:
+    input r0 as [u8; {FALCON512_SIGNATURE_SIZE_IN_BYTES}u32].private;
+    input r1 as [u8; {FALCON512_PUBLIC_KEY_SIZE_IN_BYTES}u32].public;
+    input r2 as [u8; {FALCON512_MESSAGE_SIZE_IN_BYTES}u32].public;
+    input r3 as [u8; {FALCON512_CONTEXT_SIZE_IN_BYTES}u32].public;
+    falcon512.verify r0 r1 r2 r3 into r4;
+    output r4 as boolean.public;
+
+constructor:
+    assert.eq true true;
+"
+    ))
+    .unwrap()
+}
+
+// Tests that a function verifies a private signature with `falcon512.verify` in its circuit at `ConsensusVersion::V25`,
+// and that the verified proof attests to the result for a valid and an invalid signature.
+#[test]
+#[ignore = "slow"]
+fn test_falcon512_verify_in_function_at_v25() {
+    let rng = &mut TestRng::default();
+    let caller_private_key = sample_genesis_private_key();
+
+    let v25_height = CurrentNetwork::CONSENSUS_HEIGHT(ConsensusVersion::V25).unwrap();
+    let vm = sample_vm_at_height(v25_height, rng);
+
+    let deployment = vm.deploy(&caller_private_key, &falcon512_verify_function_program(), None, 0, None, rng).unwrap();
+    let block = sample_next_block(&vm, &caller_private_key, &[deployment], rng).unwrap();
+    assert_eq!(block.transactions().num_accepted(), 1, "Deployment at V25 should be accepted");
+    vm.add_next_block(&block).unwrap();
+
+    let message = [7u8; FALCON512_MESSAGE_SIZE_IN_BYTES];
+    let context = [9u8; FALCON512_CONTEXT_SIZE_IN_BYTES];
+    let (public_key, signature) = sign_falcon512(b"falcon512_verify_function.aleo", &message, &context);
+    let mut other_message = message;
+    other_message[0] ^= 1;
+    for (message, is_valid) in [(message, true), (other_message, false)] {
+        let inputs = [byte_array(&signature), byte_array(&public_key), byte_array(&message), byte_array(&context)];
+        let execution = vm
+            .execute(
+                &caller_private_key,
+                ("falcon512_verify_function.aleo", "verify"),
+                inputs.iter(),
+                None,
+                0,
+                None,
+                rng,
+            )
+            .unwrap();
+        let expected = Plaintext::<CurrentNetwork>::from_str(&is_valid.to_string()).unwrap();
+        assert!(
+            matches!(execution.transitions().next().unwrap().outputs(), [Output::Public(_, Some(plaintext))] if *plaintext == expected)
+        );
+        let block = sample_next_block(&vm, &caller_private_key, &[execution], rng).unwrap();
+        assert_eq!(block.transactions().num_accepted(), 1);
+        assert_eq!(block.transactions().num_rejected(), 0);
+        assert_eq!(block.aborted_transaction_ids().len(), 0);
+        vm.add_next_block(&block).unwrap();
+    }
+}
+
 // Tests that deploying a program with `falcon512.verify` is rejected before `ConsensusVersion::V25` and accepted at
 // `V25`, and that its finalize scope accepts a valid signature and rejects an invalid one.
 #[test]
