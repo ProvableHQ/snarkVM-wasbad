@@ -55,7 +55,7 @@ const _: () = assert!(FALCON512_CONTEXT_SIZE_IN_BYTES <= 255);
 /// domain-separation `context`.
 ///
 /// The scheme is the Poseidon-hashed FN-DSA variant of `fn-dsa-vrfy`, so signatures from standard Falcon or
-/// FN-DSA implementations do not verify.
+/// FN-DSA implementations do *not* verify.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Falcon512Verify<N: Network> {
     /// The operands.
