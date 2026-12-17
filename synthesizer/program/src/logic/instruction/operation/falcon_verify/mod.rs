@@ -13,6 +13,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod circuit_verifier;
+pub use circuit_verifier::*;
+
 use crate::{
     FinalizeRegistersState,
     FinalizeStoreTrait,
@@ -55,7 +58,7 @@ const _: () = assert!(FALCON512_CONTEXT_SIZE_IN_BYTES <= 255);
 /// domain-separation `context`.
 ///
 /// The scheme is the Poseidon-hashed FN-DSA variant of `fn-dsa-vrfy`, so signatures from standard Falcon or
-/// FN-DSA implementations do not verify.
+/// FN-DSA implementations do *not* verify.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Falcon512Verify<N: Network> {
     /// The operands.
@@ -137,28 +140,7 @@ pub fn evaluate_falcon512_verification<N: Network>(
 impl<N: Network> Falcon512Verify<N> {
     /// Evaluates the instruction.
     #[inline]
-    pub fn evaluate(&self, _stack: &impl StackTrait<N>, _registers: &mut impl RegistersTrait<N>) -> Result<()> {
-        bail!("Instruction '{}' is currently only supported in finalize", Self::opcode());
-    }
-
-    /// Executes the instruction.
-    #[inline]
-    pub fn execute<A: circuit::Aleo<Network = N>>(
-        &self,
-        _stack: &impl StackTrait<N>,
-        _registers: &mut impl RegistersCircuit<N, A>,
-    ) -> Result<()> {
-        bail!("Instruction '{}' is currently only supported in finalize", Self::opcode());
-    }
-
-    /// Finalizes the instruction.
-    #[inline]
-    pub fn finalize(
-        &self,
-        stack: &impl StackTrait<N>,
-        _store: Option<&dyn FinalizeStoreTrait<N>>,
-        registers: &mut impl FinalizeRegistersState<N>,
-    ) -> Result<()> {
+    pub fn evaluate(&self, stack: &impl StackTrait<N>, registers: &mut impl RegistersTrait<N>) -> Result<()> {
         // Ensure the number of operands is correct.
         if self.operands.len() != 4 {
             bail!("Instruction '{}' expects 4 operands, found {} operands", Self::opcode(), self.operands.len())
@@ -176,6 +158,42 @@ impl<N: Network> Falcon512Verify<N> {
 
         // Store the output.
         registers.store_literal(stack, &self.destination, output)
+    }
+
+    /// Executes the instruction.
+    #[inline]
+    pub fn execute<A: circuit::Aleo<Network = N>>(
+        &self,
+        stack: &impl StackTrait<N>,
+        registers: &mut impl RegistersCircuit<N, A>,
+    ) -> Result<()> {
+        // Ensure the number of operands is correct.
+        if self.operands.len() != 4 {
+            bail!("Instruction '{}' expects 4 operands, found {} operands", Self::opcode(), self.operands.len())
+        }
+
+        // Retrieve the inputs.
+        let signature = registers.load_circuit(stack, &self.operands[0])?;
+        let public_key = registers.load_circuit(stack, &self.operands[1])?;
+        let message = registers.load_circuit(stack, &self.operands[2])?;
+        let context = registers.load_circuit(stack, &self.operands[3])?;
+
+        // Perform the verification.
+        let output = execute_falcon512_verification(&signature, &public_key, &message, &context)?;
+
+        // Store the output.
+        registers.store_literal_circuit(stack, &self.destination, circuit::Literal::Boolean(output))
+    }
+
+    /// Finalizes the instruction.
+    #[inline]
+    pub fn finalize(
+        &self,
+        stack: &impl StackTrait<N>,
+        _store: Option<&dyn FinalizeStoreTrait<N>>,
+        registers: &mut impl FinalizeRegistersState<N>,
+    ) -> Result<()> {
+        self.evaluate(stack, registers)
     }
 
     /// Returns the output type from the given program and input types.
@@ -365,7 +383,7 @@ mod tests {
     }
 
     /// Returns a Falcon-512 public key derived from `seed`, and its signature on `message` with `context`.
-    fn sign_falcon512(seed: &[u8], message: &[u8], context: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    pub(super) fn sign_falcon512(seed: &[u8], message: &[u8], context: &[u8]) -> (Vec<u8>, Vec<u8>) {
         let rng = &mut ShakeRng::new(seed);
         let mut signing_key = vec![0u8; sign_key_size(FN_DSA_LOGN_512)];
         let mut public_key = vec![0u8; FALCON512_PUBLIC_KEY_SIZE_IN_BYTES];
@@ -379,7 +397,7 @@ mod tests {
     }
 
     /// Returns a one-dimensional array of the given bytes.
-    fn byte_array(bytes: &[u8]) -> Value<CurrentNetwork> {
+    pub(super) fn byte_array(bytes: &[u8]) -> Value<CurrentNetwork> {
         Value::Plaintext(Plaintext::Array(
             bytes.iter().map(|byte| Plaintext::from(Literal::U8(U8::new(*byte)))).collect(),
             Default::default(),
